@@ -1,0 +1,11 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "ohscreen",
+  "version": "0.1.0",
+  "description": "OhScreen: screenshot and screen recording for OpenHarmony",
+  "main": "",
+  "author": "local",
+  "license": "Apache-2.0",
+  "dependencies": {},
+  "devDependencies": {}
+}

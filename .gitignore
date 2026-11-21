@@ -1,0 +1,24 @@
+build-artifacts/
+signing/
+entry/build/
+.hvigor/
+oh_modules/
+node_modules/
+*.hap
+*.app
+.keep
+hilog.txt
+layout*.json
+test-*.bin
+test-note.txt
+pulled/
+docs/*.jpeg
+
+# test artifacts
+t.bin
+d.bin
+*.log
+*.try*
+entry/build/
+.cxx/
+**/.cxx/
