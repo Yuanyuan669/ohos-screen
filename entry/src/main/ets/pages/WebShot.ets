@@ -14,6 +14,10 @@ class ShotBridge {
     this.path = path;
   }
 
+  setPath(path: string): void {
+    this.path = path;
+  }
+
   onChunk(data: string): void {
     try {
       const part = new util.Base64Helper().decodeSync(data);
@@ -57,6 +61,7 @@ struct WebShot {
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: ShotBridge | null = null;
   private lib: string = '';
+  private filesDir: string = '';
   @State status: string = '加载页面中';
   @State shotPath: string = '';
   @State shotSize: string = '';
@@ -64,6 +69,7 @@ struct WebShot {
 
   aboutToAppear(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
+    this.filesDir = ctx.filesDir;
     const path = ctx.filesDir + '/shot_' + Date.now() + '.png';
     const raw = ctx.resourceManager.getRawFileContentSync('html2canvas.min.js');
     this.lib = util.TextDecoder.create('utf-8').decodeWithStream(raw);
@@ -79,7 +85,12 @@ struct WebShot {
   }
 
   private capture(): void {
+    if (this.bridge !== null) {
+      this.bridge.setPath(this.filesDir + '/shot_' + Date.now() + '.png');
+    }
+    this.shotPath = '';
     this.status = '正在重绘…';
+    this.controller.runJavaScript('document.activeElement && document.activeElement.blur()');
     const script = '(function(){' +
       'if(typeof html2canvas==="undefined"){' + this.lib + '}' +
       '(async function(){try{' +
