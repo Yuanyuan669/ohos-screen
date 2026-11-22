@@ -2,6 +2,7 @@ import webview from '@ohos.web.webview';
 import fs from '@ohos.file.fs';
 import util from '@ohos.util';
 import common from '@ohos.app.ability.common';
+import { saveFileToGallery } from '../services/GallerySaver';
 
 class ShotBridge {
   private parts: Array<Uint8Array> = [];
@@ -77,7 +78,14 @@ struct WebShot {
     this.bridge.onFinished = (p: string, w: number, h: number) => {
       this.shotPath = p;
       this.shotSize = w + 'x' + h;
-      this.status = '完成：' + w + 'x' + h + ' PNG';
+      this.status = '完成：' + w + 'x' + h + '，正在写入图库';
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const name = p.substring(p.lastIndexOf('/') + 1);
+      saveFileToGallery(ctx, p, name).then(() => {
+        this.status = '已保存到图库：' + w + 'x' + h;
+      }).catch((e: Error) => {
+        this.status = '已生成文件，图库写入失败：' + e.message;
+      });
     };
     this.bridge.onFailed = (message: string) => {
       this.status = '失败：' + message;

@@ -14,6 +14,9 @@ target_link_libraries(screencap PUBLIC
     ace_napi.z
     hilog_ndk.z
     native_avscreen_capture
+    native_media_avmuxer
+    native_media_core
+    native_media_codecbase
     native_buffer
     m
     pthread

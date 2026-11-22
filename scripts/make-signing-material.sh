@@ -91,7 +91,7 @@ const p = JSON.parse(fs.readFileSync(src, 'utf8'));
 p['bundle-info']['bundle-name'] = bundle;
 p['bundle-info']['distribution-certificate'] = fs.readFileSync('app-leaf.pem', 'utf8');
 p['validity'] = { 'not-before': 1690000000, 'not-after': 2000000000 };
-p.acls = { 'allowed-acls': [] };
+p.acls = { 'allowed-acls': ['ohos.permission.SYSTEM_FLOAT_WINDOW', 'ohos.permission.WRITE_IMAGEVIDEO'] };
 fs.writeFileSync('homekiosk-profile.json', JSON.stringify(p, null, 4));
 console.log('    bundle-name = ' + bundle + '  not-after = ' + new Date(p.validity['not-after'] * 1000).toISOString().slice(0, 10));
 NODE

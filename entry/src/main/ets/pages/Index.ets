@@ -1,5 +1,4 @@
 import common from '@ohos.app.ability.common';
-import abilityAccessCtrl from '@ohos.abilityAccessCtrl';
 import router from '@ohos.router';
 import window from '@ohos.window';
 import { BusinessError } from '@ohos.base';
@@ -24,11 +23,6 @@ struct Index {
   aboutToAppear(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
     this.service = new NativeScreenService(ctx.filesDir);
-    abilityAccessCtrl.createAtManager()
-      .requestPermissionsFromUser(ctx, ['ohos.permission.MICROPHONE'])
-      .catch((e: Error) => {
-        console.error('microphone permission failed: ' + e.message);
-      });
   }
 
   aboutToDisappear(): void {
@@ -89,16 +83,19 @@ struct Index {
         windowType: window.WindowType.TYPE_FLOAT,
         ctx: ctx
       });
+      step = 'touch';
+      await win.setWindowTouchable(true);
       step = 'load';
       await win.loadContent('pages/FloatBall');
       step = 'background';
       win.setWindowBackgroundColor('#00000000');
       step = 'resize';
-      await win.resize(120, 120);
+      await win.resize(280, 120);
       step = 'move';
-      await win.moveWindowTo(900, 1200);
+      await win.moveWindowTo(790, 1200);
       step = 'show';
       await win.showWindow();
+      await win.setWindowTouchable(true);
       this.floatWindow = win;
       this.status = '悬浮球已显示，长按关闭';
     } catch (e) {

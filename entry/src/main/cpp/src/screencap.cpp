@@ -3,6 +3,10 @@
 #include <native_buffer/native_buffer.h>
 #include <multimedia/player_framework/native_avscreen_capture.h>
 #include <multimedia/player_framework/native_avscreen_capture_base.h>
+#include <multimedia/player_framework/native_avmuxer.h>
+#include <multimedia/player_framework/native_avformat.h>
+#include <multimedia/player_framework/native_avbuffer.h>
+#include <multimedia/player_framework/native_avcodec_base.h>
 #include "x264.h"
 
 #include <atomic>
@@ -75,6 +79,19 @@ OH_AVScreenCapture *g_capture = nullptr;
 FILE *g_outFile = nullptr;
 std::string g_outPath;
 std::string g_basePath;
+
+OH_AVScreenCapture *g_recorder = nullptr;
+int g_recordFd = -1;
+std::string g_recordPath;
+std::atomic<bool> g_recording{false};
+std::atomic<int> g_recordError{0};
+OH_AVMuxer *g_muxer = nullptr;
+int32_t g_muxTrack = -1;
+int64_t g_muxPts = 0;
+bool g_codecConfigWritten = false;
+int64_t g_recordStartNs = 0;
+std::vector<uint8_t> g_lastFrame;
+bool g_lastSync = false;
 
 x264_t *g_encoder = nullptr;
 x264_picture_t g_pic {};
@@ -206,6 +223,42 @@ void Broadcast(const uint8_t *data, size_t size)
     }
 }
 
+bool WriteMuxSample(const uint8_t *data, size_t size, bool codecData, bool sync)
+{
+    if (g_muxer == nullptr || size == 0 || size > 0x7fffffff) {
+        return false;
+    }
+    OH_AVBuffer *buffer = OH_AVBuffer_Create(static_cast<int32_t>(size));
+    if (buffer == nullptr) {
+        return false;
+    }
+    uint8_t *addr = OH_AVBuffer_GetAddr(buffer);
+    if (addr == nullptr) {
+        OH_AVBuffer_Destroy(buffer);
+        return false;
+    }
+    memcpy(addr, data, size);
+    OH_AVCodecBufferAttr attr {};
+    attr.pts = g_muxPts;
+    attr.size = static_cast<int32_t>(size);
+    attr.offset = 0;
+    attr.flags = 0;
+    if (codecData) {
+        attr.flags |= AVCODEC_BUFFER_FLAGS_CODEC_DATA;
+    }
+    if (sync) {
+        attr.flags |= AVCODEC_BUFFER_FLAGS_SYNC_FRAME;
+    }
+    bool ok = OH_AVBuffer_SetBufferAttr(buffer, &attr) == AV_ERR_OK &&
+        OH_AVMuxer_WriteSampleBuffer(g_muxer, static_cast<uint32_t>(g_muxTrack), buffer) == AV_ERR_OK;
+    OH_AVBuffer_Destroy(buffer);
+    if (!ok) {
+        OH_LOG_ERROR(LOG_APP, "mux write failed pts=%{public}lld size=%{public}zu",
+            static_cast<long long>(attr.pts), size);
+    }
+    return ok;
+}
+
 void OnCaptureError(OH_AVScreenCapture *capture, int32_t errorCode)
 {
     (void)capture;
@@ -270,27 +323,52 @@ bool EncodeFrame(const uint8_t *src, int width, int height, int stride)
         return false;
     }
     if (size > 0 && nals != nullptr) {
+        std::vector<uint8_t> configData;
+        std::vector<uint8_t> frameData;
+        bool hasIdr = false;
         for (int i = 0; i < nalCount; i++) {
             if (nals[i].i_payload <= 0 || nals[i].p_payload == nullptr) {
                 continue;
             }
-            if (g_outFile != nullptr) {
+            if (g_outFile != nullptr && g_muxer == nullptr) {
                 fwrite(nals[i].p_payload, 1, static_cast<size_t>(nals[i].i_payload), g_outFile);
             }
             const uint8_t *payload = nals[i].p_payload;
             size_t payloadSize = static_cast<size_t>(nals[i].i_payload);
             size_t offset = (payloadSize > 4 && payload[0] == 0 && payload[1] == 0 &&
                 payload[2] == 0 && payload[3] == 1) ? 4 : 3;
+            int nalType = 0;
             if (payloadSize > offset) {
-                int nalType = payload[offset] & 0x1f;
+                nalType = payload[offset] & 0x1f;
                 if (nalType == 7) {
                     g_sps.assign(reinterpret_cast<const char *>(payload), payloadSize);
                 } else if (nalType == 8) {
                     g_pps.assign(reinterpret_cast<const char *>(payload), payloadSize);
                 }
             }
+            if (g_muxer != nullptr) {
+                if (nalType == 7 || nalType == 8) {
+                    configData.insert(configData.end(), payload, payload + payloadSize);
+                } else {
+                    if (nalType == 5) {
+                        hasIdr = true;
+                    }
+                    frameData.insert(frameData.end(), payload, payload + payloadSize);
+                }
+            }
             Broadcast(payload, payloadSize);
             g_encBytes.fetch_add(nals[i].i_payload);
+        }
+        if (g_muxer != nullptr) {
+            if (!g_codecConfigWritten && !configData.empty()) {
+                WriteMuxSample(configData.data(), configData.size(), true, false);
+                g_codecConfigWritten = true;
+            }
+            if (!frameData.empty()) {
+                WriteMuxSample(frameData.data(), frameData.size(), false, hasIdr);
+                g_lastFrame = frameData;
+                g_lastSync = hasIdr;
+            }
         }
         if (g_outFile != nullptr) {
             fflush(g_outFile);
@@ -302,7 +380,7 @@ bool EncodeFrame(const uint8_t *src, int width, int height, int stride)
 
 void OnCaptureVideo(OH_AVScreenCapture *capture, bool isReady)
 {
-    if (!isReady || !g_running.load()) {
+    if (!isReady || (!g_running.load() && !g_recording.load())) {
         return;
     }
     int32_t fence = -1;
@@ -335,6 +413,9 @@ void OnCaptureVideo(OH_AVScreenCapture *capture, bool isReady)
         g_stride.store(config.stride);
         g_format.store(config.format);
         if (config.width == CAP_WIDTH && config.height == CAP_HEIGHT) {
+            if (g_recording.load() && g_recordStartNs > 0) {
+                g_muxPts = (NowNs() - g_recordStartNs) / 1000;
+            }
             EncodeFrame(static_cast<const uint8_t *>(addr), config.width, config.height, config.width * 4);
         }
         OH_NativeBuffer_Unmap(buffer);
@@ -557,12 +638,240 @@ napi_value Stats(napi_env env, napi_callback_info info)
     return out;
 }
 
+napi_value RecordStart(napi_env env, napi_callback_info info)
+{
+    size_t argc = 5;
+    napi_value args[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    napi_value out = nullptr;
+    if (g_recording.load()) {
+        napi_create_int32(env, 0, &out);
+        return out;
+    }
+    char path[512] = {0};
+    size_t len = 0;
+    if (argc >= 1) {
+        napi_get_value_string_utf8(env, args[0], path, sizeof(path), &len);
+    }
+    if (len == 0) {
+        napi_create_int32(env, -3, &out);
+        return out;
+    }
+    int32_t width = CAP_WIDTH;
+    int32_t height = CAP_HEIGHT;
+    int32_t bitrate = 6000000;
+    int32_t fps = 30;
+    if (argc >= 2) {
+        napi_get_value_int32(env, args[1], &width);
+    }
+    if (argc >= 3) {
+        napi_get_value_int32(env, args[2], &height);
+    }
+    if (argc >= 4) {
+        napi_get_value_int32(env, args[3], &bitrate);
+    }
+    if (argc >= 5) {
+        napi_get_value_int32(env, args[4], &fps);
+    }
+    width &= ~1;
+    height &= ~1;
+    if (width <= 0 || height <= 0) {
+        napi_create_int32(env, -4, &out);
+        return out;
+    }
+
+    g_recordFd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (g_recordFd < 0) {
+        OH_LOG_ERROR(LOG_APP, "record open failed: %{public}d", errno);
+        napi_create_int32(env, AV_SCREEN_CAPTURE_ERR_IO, &out);
+        return out;
+    }
+    g_recordPath = path;
+
+    g_profile.width = width;
+    g_profile.height = height;
+    g_profile.fps = fps > 0 ? fps : 30;
+    g_profile.bitrate = bitrate;
+    if (!StartEncoder()) {
+        close(g_recordFd);
+        g_recordFd = -1;
+        napi_create_int32(env, g_encError.load(), &out);
+        return out;
+    }
+
+    x264_nal_t *headers = nullptr;
+    int headerCount = 0;
+    std::vector<uint8_t> codecConfig;
+    if (x264_encoder_headers(g_encoder, &headers, &headerCount) > 0 && headers != nullptr) {
+        for (int i = 0; i < headerCount; i++) {
+            if (headers[i].i_payload <= 0 || headers[i].p_payload == nullptr) {
+                continue;
+            }
+            const uint8_t *p = headers[i].p_payload;
+            size_t n = static_cast<size_t>(headers[i].i_payload);
+            size_t off = (n > 4 && p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 1) ? 4 : 3;
+            if (n <= off) {
+                continue;
+            }
+            int type = p[off] & 0x1f;
+            if (type == 7 || type == 8) {
+                codecConfig.insert(codecConfig.end(), p, p + n);
+            }
+        }
+    }
+
+    OH_AVMuxer *muxer = OH_AVMuxer_Create(g_recordFd, AV_OUTPUT_FORMAT_MPEG_4);
+    if (muxer == nullptr) {
+        StopEncoder();
+        close(g_recordFd);
+        g_recordFd = -1;
+        napi_create_int32(env, -5, &out);
+        return out;
+    }
+    OH_AVFormat *format = OH_AVFormat_Create();
+    OH_AVFormat_SetStringValue(format, OH_MD_KEY_CODEC_MIME, OH_AVCODEC_MIMETYPE_VIDEO_AVC);
+    OH_AVFormat_SetIntValue(format, OH_MD_KEY_WIDTH, width);
+    OH_AVFormat_SetIntValue(format, OH_MD_KEY_HEIGHT, height);
+    if (!codecConfig.empty()) {
+        OH_AVFormat_SetBuffer(format, OH_MD_KEY_CODEC_CONFIG, codecConfig.data(), codecConfig.size());
+    }
+    int32_t track = -1;
+    int32_t ret = OH_AVMuxer_AddTrack(muxer, &track, format);
+    OH_AVFormat_Destroy(format);
+    if (ret != AV_ERR_OK || track < 0 || OH_AVMuxer_Start(muxer) != AV_ERR_OK) {
+        OH_AVMuxer_Destroy(muxer);
+        StopEncoder();
+        close(g_recordFd);
+        g_recordFd = -1;
+        napi_create_int32(env, ret != AV_ERR_OK ? ret : -6, &out);
+        return out;
+    }
+    g_muxer = muxer;
+    g_muxTrack = track;
+    g_muxPts = 0;
+    g_codecConfigWritten = true;
+    g_lastFrame.clear();
+    g_lastSync = false;
+
+    OH_AVScreenCapture *capture = OH_AVScreenCapture_Create();
+    if (capture == nullptr) {
+        StopEncoder();
+        OH_AVMuxer_Stop(g_muxer);
+        OH_AVMuxer_Destroy(g_muxer);
+        g_muxer = nullptr;
+        close(g_recordFd);
+        g_recordFd = -1;
+        napi_create_int32(env, -1, &out);
+        return out;
+    }
+
+    OH_AVScreenCaptureCallback callback {};
+    callback.onError = OnCaptureError;
+    callback.onAudioBufferAvailable = OnCaptureAudio;
+    callback.onVideoBufferAvailable = OnCaptureVideo;
+    OH_AVScreenCapture_SetCallback(capture, callback);
+    OH_AVScreenCapture_SetMicrophoneEnabled(capture, false);
+
+    OH_AVScreenCaptureConfig config {};
+    config.captureMode = OH_CAPTURE_HOME_SCREEN;
+    config.dataType = OH_ORIGINAL_STREAM;
+    config.audioInfo.micCapInfo.audioSampleRate = 48000;
+    config.audioInfo.micCapInfo.audioChannels = 2;
+    config.audioInfo.micCapInfo.audioSource = OH_SOURCE_DEFAULT;
+    config.audioInfo.innerCapInfo.audioSampleRate = 48000;
+    config.audioInfo.innerCapInfo.audioChannels = 2;
+    config.audioInfo.innerCapInfo.audioSource = OH_SOURCE_DEFAULT;
+    config.videoInfo.videoCapInfo.displayId = 0;
+    config.videoInfo.videoCapInfo.missionIDs = nullptr;
+    config.videoInfo.videoCapInfo.missionIDsLen = 0;
+    config.videoInfo.videoCapInfo.videoFrameWidth = width;
+    config.videoInfo.videoCapInfo.videoFrameHeight = height;
+    config.videoInfo.videoCapInfo.videoSource = OH_VIDEO_SOURCE_SURFACE_RGBA;
+    config.videoInfo.videoEncInfo.videoCodec = OH_H264;
+    config.videoInfo.videoEncInfo.videoBitrate = bitrate;
+    config.videoInfo.videoEncInfo.videoFrameRate = fps;
+
+    ret = OH_AVScreenCapture_Init(capture, config);
+    if (ret != AV_SCREEN_CAPTURE_ERR_OK) {
+        OH_LOG_ERROR(LOG_APP, "record init failed: %{public}d", ret);
+        OH_AVScreenCapture_Release(capture);
+        StopEncoder();
+        OH_AVMuxer_Stop(g_muxer);
+        OH_AVMuxer_Destroy(g_muxer);
+        g_muxer = nullptr;
+        close(g_recordFd);
+        g_recordFd = -1;
+        g_recordError.store(ret);
+        napi_create_int32(env, ret, &out);
+        return out;
+    }
+    ret = OH_AVScreenCapture_StartScreenCapture(capture);
+    if (ret != AV_SCREEN_CAPTURE_ERR_OK) {
+        OH_LOG_ERROR(LOG_APP, "record start failed: %{public}d", ret);
+        OH_AVScreenCapture_Release(capture);
+        StopEncoder();
+        OH_AVMuxer_Stop(g_muxer);
+        OH_AVMuxer_Destroy(g_muxer);
+        g_muxer = nullptr;
+        close(g_recordFd);
+        g_recordFd = -1;
+        g_recordError.store(ret);
+        napi_create_int32(env, ret, &out);
+        return out;
+    }
+    g_recorder = capture;
+    g_recording.store(true);
+    g_encFrames.store(0);
+    g_recordStartNs = NowNs();
+    OH_LOG_INFO(LOG_APP, "record started %{public}dx%{public}d -> %{public}s",
+        width, height, path);
+    napi_create_int32(env, 0, &out);
+    return out;
+}
+
+napi_value RecordStop(napi_env env, napi_callback_info info)
+{
+    (void)info;
+    napi_value out = nullptr;
+    if (g_recorder != nullptr) {
+        int32_t ret = OH_AVScreenCapture_StopScreenCapture(g_recorder);
+        OH_AVScreenCapture_Release(g_recorder);
+        g_recorder = nullptr;
+        if (ret != AV_SCREEN_CAPTURE_ERR_OK) {
+            g_recordError.store(ret);
+        }
+    }
+    g_recording.store(false);
+    StopEncoder();
+    if (g_muxer != nullptr && !g_lastFrame.empty()) {
+        g_muxPts = (NowNs() - g_recordStartNs) / 1000;
+        WriteMuxSample(g_lastFrame.data(), g_lastFrame.size(), false, g_lastSync);
+    }
+    if (g_muxer != nullptr) {
+        int32_t ret = OH_AVMuxer_Stop(g_muxer);
+        OH_LOG_INFO(LOG_APP, "mux stop ret=%{public}d", ret);
+        if (ret != AV_ERR_OK) {
+            g_recordError.store(ret);
+        }
+        OH_AVMuxer_Destroy(g_muxer);
+        g_muxer = nullptr;
+    }
+    if (g_recordFd >= 0) {
+        close(g_recordFd);
+        g_recordFd = -1;
+    }
+    napi_create_int32(env, g_recordError.load(), &out);
+    return out;
+}
+
 napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
         {"start", nullptr, Start, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"stats", nullptr, Stats, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"recordStart", nullptr, RecordStart, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"recordStop", nullptr, RecordStop, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

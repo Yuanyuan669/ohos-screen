@@ -49,6 +49,9 @@
       },
       {
         "name": "ohos.permission.SYSTEM_FLOAT_WINDOW"
+      },
+      {
+        "name": "ohos.permission.WRITE_IMAGEVIDEO"
       }
     ]
   }

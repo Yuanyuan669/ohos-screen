@@ -38,3 +38,12 @@
 - `@ohos.screenshot` 是 system API，公开 SDK 没有 d.ts；仓库内 `ets/types/@ohos.screenshot.d.ts` + 三斜线引用即可编译，运行时从系统模块加载。
 - 状态栏下拉：尝试照抄 `com.ohos.screenshot` 的 `com.ohos.systemui.action.TOGGLE` 插件（extensionAbility + metadata），本机 SystemUI 未显示该开关；OH 4.1 没有第三方快捷开关公开 API，需改 SystemUI/系统服务。
 - 当前悬浮球随应用进程存活；进程被杀/重启后消失。下一步用 service extension / 开机自启做常驻，或做通知常驻入口。
+
+
+## 2026-11-22 悬浮球截图/录屏写入图库
+
+- 截图与录屏统一通过 `services/GallerySaver.ets` 写入图库；OH 4.1 的 `photoAccessHelper.createAsset` 写视频会报 `14000011`，改用系统模块 `userFileManager.createPhotoAsset` + `FileAsset.open('w')`，图片和 MP4 均验证成功。
+- 首次使用需允许“访问图片和视频”（`WRITE_IMAGEVIDEO`）；ACL 已在 `signing/homekiosk-profile.json` 和 `scripts/make-signing-material.sh` 中保留。
+- 悬浮球两个按钮：截（系统截图 1080x2408）、录/停（AVScreenCapture 原始帧 + x264 + OH_AVMuxer 直接封装 MP4）。拖动移动窗口，长按 0.8s 关闭。
+- 录屏按墙钟时间写 PTS，停止时补最后一帧，修复了静止画面只有 0.3s 的问题；实测 28.6s MP4 可被图库接收。
+- 内容级 2x 仍只在 `WebShot` 的 WebView 内可行：全局悬浮球只能拿系统 framebuffer，无法访问其他应用的渲染树。WebShot 的 2160 宽 PNG 现已同时写入图库。
