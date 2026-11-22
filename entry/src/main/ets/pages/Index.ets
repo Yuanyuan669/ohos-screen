@@ -1,6 +1,8 @@
 import common from '@ohos.app.ability.common';
 import abilityAccessCtrl from '@ohos.abilityAccessCtrl';
 import router from '@ohos.router';
+import window from '@ohos.window';
+import { BusinessError } from '@ohos.base';
 import { ImageFormat, RecordOptions, ScreenshotOptions } from '../model/ScreenTypes';
 import { CaptureResult, CaptureStats } from '../model/ScreenTypes';
 import { NativeScreenService } from '../services/ScreenService';
@@ -17,6 +19,7 @@ struct Index {
   @State recordProfile: string = '540p';
   private service: NativeScreenService = new NativeScreenService('');
   private timer: number = -1;
+  private floatWindow: window.Window | null = null;
 
   aboutToAppear(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
@@ -71,6 +74,37 @@ struct Index {
     this.service.captureScreenshot(opts).then((r: CaptureResult) => {
       this.status = r.message;
     });
+  }
+
+  private async showFloat(): Promise<void> {
+    let step = 'create';
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      if (this.floatWindow !== null) {
+        await this.floatWindow.destroyWindow();
+        this.floatWindow = null;
+      }
+      const win = await window.createWindow({
+        name: 'floatBall',
+        windowType: window.WindowType.TYPE_FLOAT,
+        ctx: ctx
+      });
+      step = 'load';
+      await win.loadContent('pages/FloatBall');
+      step = 'background';
+      win.setWindowBackgroundColor('#00000000');
+      step = 'resize';
+      await win.resize(120, 120);
+      step = 'move';
+      await win.moveWindowTo(900, 1200);
+      step = 'show';
+      await win.showWindow();
+      this.floatWindow = win;
+      this.status = '悬浮球已显示，长按关闭';
+    } catch (e) {
+      const err = e as BusinessError;
+      this.status = '悬浮球失败[' + step + ']: ' + err.code + ' ' + err.message;
+    }
   }
 
   private startRecord(): void {
@@ -165,6 +199,13 @@ struct Index {
             .backgroundColor('#243247')
             .onClick(() => {
               router.pushUrl({ url: 'pages/WebShot' });
+            })
+          Button('悬浮球（实验）')
+            .width('100%')
+            .height(40)
+            .backgroundColor('#243247')
+            .onClick(() => {
+              this.showFloat();
             })
           Text('输出：' + (1080 * this.screenshotScale) + 'x' +
             (2408 * this.screenshotScale))

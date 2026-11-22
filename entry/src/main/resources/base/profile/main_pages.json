@@ -1,6 +1,7 @@
 {
   "src": [
     "pages/Index",
-    "pages/WebShot"
+    "pages/WebShot",
+    "pages/FloatBall"
   ]
 }
