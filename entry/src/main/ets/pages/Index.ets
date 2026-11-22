@@ -1,5 +1,6 @@
 import common from '@ohos.app.ability.common';
 import abilityAccessCtrl from '@ohos.abilityAccessCtrl';
+import router from '@ohos.router';
 import { ImageFormat, RecordOptions, ScreenshotOptions } from '../model/ScreenTypes';
 import { CaptureResult, CaptureStats } from '../model/ScreenTypes';
 import { NativeScreenService } from '../services/ScreenService';
@@ -157,6 +158,13 @@ struct Index {
             .backgroundColor('#3D7BFF')
             .onClick(() => {
               this.takeScreenshot();
+            })
+          Button('网页 2x 截图（实验）')
+            .width('100%')
+            .height(40)
+            .backgroundColor('#243247')
+            .onClick(() => {
+              router.pushUrl({ url: 'pages/WebShot' });
             })
           Text('输出：' + (1080 * this.screenshotScale) + 'x' +
             (2408 * this.screenshotScale))

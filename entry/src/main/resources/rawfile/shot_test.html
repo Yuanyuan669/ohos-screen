@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1080, initial-scale=1">
+  <title>OhScreen 2x test</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #ffffff; color: #111111; }
+    body { width: 1080px; font-family: sans-serif; }
+    .hero { padding: 40px 48px; background: #eef4ff; }
+    h1 { font-size: 56px; margin: 0 0 16px 0; }
+    h2 { font-size: 34px; margin: 24px 0 10px 0; }
+    p { font-size: 22px; line-height: 1.7; margin: 10px 0; }
+    .small { font-size: 14px; color: #555555; }
+    .grid { display: flex; gap: 24px; padding: 32px 48px; }
+    .card { flex: 1; padding: 24px; border: 2px solid #d7e2f5; border-radius: 16px; }
+  </style>
+  <script src="html2canvas.min.js"></script>
+</head>
+<body>
+  <div class="hero">
+    <h1>OhScreen 高清截图</h1>
+    <p>这段文字用于检查 2x 截图后的字体边缘。屏幕原始宽度 1080，目标输出宽度 2160。</p>
+    <p class="small">Small text: The quick brown fox jumps over the lazy dog. 0123456789.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h2>清晰度</h2><p>放大后不应出现 JPEG 块状磨砂。</p></div>
+    <div class="card"><h2>格式</h2><p>PNG 无损输出，保留字体抗锯齿。</p></div>
+  </div>
+  <div style="padding: 24px 48px;">
+    <h2>长文本</h2>
+    <p>内容级截图的核心是把 DOM 以更高倍率重新栅格化，而不是把 1080 像素插值放大。这样文字和矢量图形会按 2x 重新绘制，细节比系统截图更多。</p>
+    <p>如果这次测试通过，再把同一段脚本注入 B 站/网易云页面，输出 2160 宽 PNG。</p>
+  </div>
+  <script>
+    window.ohshotStart = async function (targetWidth) {
+      try {
+        var root = document.body;
+        var cssWidth = document.documentElement.clientWidth || 1080;
+        var scale = Math.max(1, (targetWidth || 2160) / cssWidth);
+        var canvas = await html2canvas(root, {
+          scale: scale,
+          backgroundColor: '#ffffff',
+          useCORS: true,
+          logging: false,
+          width: cssWidth,
+          windowWidth: cssWidth
+        });
+        var data = canvas.toDataURL('image/png');
+        data = data.substring(data.indexOf(',') + 1);
+        var chunkSize = 262144;
+        var total = Math.ceil(data.length / chunkSize);
+        for (var i = 0; i < total; i++) {
+          window.ohshot.onChunk(data.substring(i * chunkSize, (i + 1) * chunkSize));
+        }
+        window.ohshot.onDone(canvas.width, canvas.height, data.length);
+      } catch (e) {
+        window.ohshot.onError(String(e));
+      }
+    };
+  </script>
+</body>
+</html>
